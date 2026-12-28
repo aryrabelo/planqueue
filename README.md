@@ -6,7 +6,7 @@
 
 **Stop pasting the next prompt manually. Write the plan once, then run it as a prompt queue.**
 
-PlanQueue is an OMP (Oh My Pi) extension that puts a session-notes panel below the status line and turns that note into a FIFO prompt queue. Write your tasks as plain lines, checkpoint with `---`, then drip-feed them to the agent one keypress at a time — or let auto-run drain the queue for you. Notes persist per repo, branch, and session.
+PlanQueue is an OMP (Oh My Pi) extension that puts a session-notes panel above the prompt and turns that note into a FIFO prompt queue. Write your tasks as plain lines, checkpoint with `---`, then drip-feed them to the agent one keypress at a time — or let auto-run drain the queue for you. Notes persist per repo, branch, and session.
 
 [![PlanQueue demo — click to watch the video](https://raw.githubusercontent.com/aryrabelo/planqueue/main/docs/demo.png)](https://github.com/aryrabelo/planqueue/raw/main/docs/demo.mp4)
 
@@ -36,9 +36,11 @@ If this is useful to you, please ⭐ the repo — it helps others find it.
 
 ## Why
 
-When you plan multi-step work with a coding agent, you usually type the next prompt only after the last one lands — babysitting the terminal, re-pasting, losing your place. PlanQueue flips that around: you write the whole plan up front as a list of prompts, then dispatch them in order. The plan stays visible below the status line, checkbox glyphs show what is pending, in-flight, and done, and `---` barriers pause the run wherever you want to review before continuing.
+When you plan multi-step work with a coding agent, you usually type the next prompt only after the last one lands — babysitting the terminal, re-pasting, losing your place. PlanQueue flips that around: you write the whole plan up front as a list of prompts, then dispatch them in order. The plan stays visible above the prompt, checkbox glyphs show what is pending, in-flight, and done, and `---` barriers pause the run wherever you want to review before continuing.
 
 ## Install
+
+Requires OMP 19.8.15 or later (`omp --version`).
 
 The repo is public, so installing needs no GitHub authentication.
 
@@ -54,7 +56,7 @@ omp plugin install @aryrabelo/planqueue
 
 Pin a branch, tag, or commit with `#ref`, e.g. `github:aryrabelo/planqueue#main`.
 
-After installing, start OMP in any repo: the notes panel renders below the status line, and `Ctrl+N` / `/note` open the editor.
+After installing, start OMP in any repo: the notes panel renders above the prompt, and `Ctrl+N` / `/queue-note` open the editor.
 
 ### Verify, update, remove
 
@@ -66,7 +68,7 @@ omp plugin uninstall @aryrabelo/planqueue        # remove
 
 ## Usage
 
-Press `Ctrl+N` or type `/note` to open the editor. Type freely, then close or submit to save. The panel below the status line shows the latest note — up to 20 lines, windowed around the active task when the queue is longer; each body line renders with a glyph for its queue state (`☐` pending, `▸` in-flight, `✓` done) and a dimmed hint listing your keys — `(Ctrl+N · Ctrl+↓ queue · Ctrl+Shift+↓ auto)` by default. `Ctrl+H` collapses it to a single `PlanQueue` line.
+Press `Ctrl+N` or type `/queue-note` to open the editor in the prompt's place: `Enter` saves, `Shift+Enter` adds a line, and `Esc` closes, asking first when there are unsaved changes. The panel above the prompt shows the latest note — up to 20 lines, windowed around the active task when the queue is longer; each body line renders with a glyph for its queue state (`☐` pending, `▸` in-flight, `✓` done) and a dimmed hint listing your keys — `(Ctrl+N · Ctrl+↓ queue · Ctrl+Shift+↓ auto)` by default. `Ctrl+H` collapses it to a single `PlanQueue` line (in terminals without the Kitty keyboard protocol, `Ctrl+H` arrives as Backspace and only deletes a character).
 
 ### Prompt queue
 
@@ -82,24 +84,22 @@ A lone `---` line (three or more dashes) is a human-in-the-loop barrier. `Ctrl+�
 
 ### Auto-run
 
-`Ctrl+Shift+↓` toggles auto-run, which feeds one queued line per agent settle (it primes the first line immediately if the agent is already idle). While auto-run is on the panel hint marks the toggle key with a trailing `▶`. Auto-run pauses at a `---` barrier and halts if a turn ends in error or is aborted. Inside Herdr (`HERDR_ENV=1`) it fires a `herdr notification show` ping at each barrier so the workspace alerts you.
-
-**Known limit:** OMP caps continuation chains at 8 (`SESSION_STOP_CONTINUATION_CAP`), so a barrier-free run drains at most ~8 lines per chain before pausing. Use `---` barriers to checkpoint longer queues.
+`Ctrl+Shift+↓` toggles auto-run, which feeds one queued line per agent settle (it primes the first line immediately if the agent is already idle). While auto-run is on the panel hint marks the toggle key with a trailing `▶`. Auto-run pauses at a `---` barrier or while you have unsent text in the prompt, and halts if a turn ends in error or you interrupt it with `Esc`. Inside Herdr (`HERDR_ENV=1`) it fires a `herdr notification show` ping at each barrier so the workspace alerts you.
 
 ### Browse other sessions
 
-Type `/planqueue` to open a keyboard picker listing notes from your **other** sessions in the same repo and branch. Choose one to open it in a read-only viewer — handy for pulling context from a parallel or earlier session without leaving the current one.
+Type `/queue-sessions` to open a keyboard picker listing notes from your **other** sessions in the same repo and branch. Choose one to open it in a viewer that never saves — handy for pulling context from a parallel or earlier session without leaving the current one.
 
 ### Let the agent write the queue
 
 - The `note_add` tool lets the agent append tasks to your note itself: say "coloca na nota ..." (or "add to the list", "remember to ...") and it appends a `- [ ]` line. Auto-available in every session once the extension is installed — no separate skill install.
-- `/make-note <goal>` turns a high-level goal into a ready-to-drain queue in one shot: the agent decomposes it into sequential prompts and writes them via the `make_note` tool — one `- [ ]` task per step, indented detail lines sent with their prompt, and a `---` barrier wherever it decides you should review. Then drive it with `Ctrl+↓` / auto-run. (`/note <text>` is the manual one-liner: it appends a single `- [ ]` task without the agent.)
-- `/clear-note` empties the current note in one step. The previous content is appended to the `.history.md` sibling first, so nothing is lost — but it can't be auto-restored, so you confirm before it clears. A no-op on an already-empty note.
-- `/rebuild-note` clears the note (after the same kind of confirmation) and asks the agent to rebuild it from the whole session: it analyzes the conversation so far and calls `make_note` afresh, keeping only the work still remaining (skipping anything already done or marked `- [x]`). The old note is passed to the agent verbatim (and saved to history). On an empty note it just asks the agent to bootstrap a fresh plan.
+- `/queue-make <goal>` turns a high-level goal into a ready-to-drain queue in one shot: the agent decomposes it into sequential prompts and writes them via the `make_note` tool — one `- [ ]` task per step, indented detail lines sent with their prompt, and a `---` barrier wherever it decides you should review. Then drive it with `Ctrl+↓` / auto-run. (`/queue-note <text>` is the manual one-liner: it appends a single `- [ ]` task without the agent.)
+- `/queue-clear` empties the current note in one step. The previous content is appended to the `.history.md` sibling first, so nothing is lost — but it can't be auto-restored, so you confirm before it clears. A no-op on an already-empty note.
+- `/queue-rebuild` clears the note (after the same kind of confirmation) and asks the agent to rebuild it from the whole session: it analyzes the conversation so far and calls `make_note` afresh, keeping only the work still remaining (skipping anything already done or marked `- [x]`). The old note is passed to the agent verbatim (and saved to history). On an empty note it just asks the agent to write a fresh plan. PlanQueue never fills an empty note on its own.
 
 ### Copy the note
 
-Press `Alt+Shift+C` to copy the whole note buffer to your system clipboard. It uses an OSC 52 escape, so it works both locally and over SSH. There is no text-selection model and `Ctrl+C` is reserved by OMP, so copy is whole-buffer and keyboard-only.
+Press `Alt+Shift+C` in the editor to copy the whole note buffer to your system clipboard, or run `/queue-copy` without opening it. Both use an OSC 52 escape, so they work both locally and over SSH. There is no text-selection model and `Ctrl+C` is reserved by OMP, so copy is whole-buffer and keyboard-only.
 
 ### Configurable shortcuts
 
@@ -129,7 +129,7 @@ PLANQUEUE_DISABLE=1 omp
 
 PlanQueue stores each session's note as a plain Markdown file under `~/.planqueue/`, organized by repo and branch: `~/.planqueue/{repo}/{branch}/{session-id}.md`. Outside a git repo it falls back to the current directory name and `no-branch`. The files are plain Markdown, so you can read or edit them directly. Every changed save (including discarded drafts) is also appended to a sibling `{session-id}.history.md` file, giving you an append-only history of the note. The global config lives at `~/.planqueue/config.json`.
 
-**Migration:** if you used an earlier build, notes written under the legacy roots `~/.free-text/` and `~/.omp-free-text/` are still read back automatically (in the active session and the `/planqueue` browser). Nothing there is moved or deleted; all new writes go to `~/.planqueue/`.
+**Migration:** if you used an earlier build, notes written under the legacy roots `~/.free-text/` and `~/.omp-free-text/` are still read back automatically (in the active session and the `/queue-sessions` browser). Nothing there is moved or deleted; all new writes go to `~/.planqueue/`.
 
 ## Development
 
@@ -143,7 +143,7 @@ This is a TypeScript/Bun extension. The entry point is `src/main.ts`; its pure l
 
 These are deliberately out of scope today, listed as boundaries rather than promises:
 
-- **Inline editable panel** via `setEditorComponent` (replacing the popup overlay) — edit in place below the status line instead of in a separate editor.
+- **Inline editable panel** — edit the note in the panel itself instead of in a separate editor.
 - **Per-session history-version browsing** of the `.history.md` timeline — step through the append-only versions of a note.
 - **Clickable widget** — needs OMP SDK `onClick` support before the panel can react to mouse interaction.
 - **Optional Herdr companion pane** sharing the note file — surface the same note inside a Herdr workspace pane.

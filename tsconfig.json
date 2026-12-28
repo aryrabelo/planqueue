@@ -4,6 +4,7 @@
 		"module": "ESNext",
 		"moduleResolution": "bundler",
 		"lib": ["ESNext"],
+		"jsx": "react-jsx",
 		"types": ["node", "bun"],
 		"strict": true,
 		"noUncheckedIndexedAccess": true,
