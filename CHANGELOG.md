@@ -9,8 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Optional Beads-backed queue source (spike): when a `.beads/` directory exists at the working directory or any ancestor (and a `bd` binary resolves via PATH or absolute fallbacks), the prompt queue runs on `bd ready` issues instead of note checkboxes — the widget lists ready beads, `Ctrl+↓` claims the head bead (`bd update --claim`) and dispatches it as a prompt, and settle closes it only if still open (an agent-written evidence reason is never overwritten). The ready list re-syncs on session init and every settle. Note mode is unchanged when no `.beads/` exists; a failed `bd ready` degrades to note mode with a notification.
-- `/queue-*` command family (renamed from `/note`, `/planqueue`, `/make-note`, `/clear-note`, `/rebuild-note` — no aliases): `/queue-note` (editor + append), `/queue-sessions` (cross-session browser), `/queue-make` (goal → queue plan), `/queue-clear`, `/queue-rebuild`, plus new `/queue-refresh` (re-syncs the beads ready list on demand while the agent sits idle) and `/queue-copy` (copies the current queue view — note, or beads list in beads mode — to the clipboard via OSC 52 without opening the editor).
+- `/queue-*` command family (renamed from `/note`, `/planqueue`, `/make-note`, `/clear-note`, `/rebuild-note` — no aliases): `/queue-note` (editor + append), `/queue-sessions` (cross-session browser), `/queue-make` (goal → queue plan), `/queue-clear`, `/queue-rebuild`, plus new `/queue-copy` (copies the current note to the clipboard via OSC 52 without opening the editor).
+
+### Changed
+
+- **Requires OMP 19.8.15 or later.** Ported to the OMP 19 extension API; OMP 16 is no longer supported.
+- The notes panel now sits above the prompt instead of below the status line.
+
+### Removed
+
+- The Beads queue source and `/queue-refresh`, which were on `main` but never in a numbered release. The queue always runs from the note.
+- The empty-note bootstrap: PlanQueue no longer sends a prompt after the first turn asking the agent to fill an empty note. Run `/queue-rebuild` when you want that.
+
+### Fixed
+
+- Interrupting a turn with `Esc` halts auto-run again; on OMP 19 the queue would have resumed after your next message.
+- Copying the note reaches the clipboard on OMP 19, which keeps extensions' direct terminal writes off the screen.
+- The "All tasks done — rebuild note?" question waits for your answer instead of being dismissed with an error after 30 seconds, and no longer appears while the last task is still running.
 
 ## [0.2.1] - 2026-08-09
 

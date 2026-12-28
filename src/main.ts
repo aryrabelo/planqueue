@@ -1,9 +1,9 @@
 /**
  * @aryrabelo/planqueue
  *
- * OMP extension: a PlanQueue session-notes panel below the status line.
- * - Shows the latest note in a widget below the editor via
- *   `ctx.ui.setWidget(..., { placement: "belowEditor" })`.
+ * OMP extension: a PlanQueue session-notes panel above the prompt.
+ * - Shows the latest note in a widget above the editor via
+ *   `ctx.ui.setWidget(..., { placement: "aboveEditor" })`.
  * - Opens a multi-line editor on `Ctrl+N` or `/queue-note`.
  * - Runs the note as a prompt queue: `Ctrl+down` sends the next line, a `---`
  *   line is a human-in-the-loop barrier, and `Ctrl+shift+down` toggles auto-run.
@@ -24,7 +24,6 @@ import {
 	hasDoneTask,
 	hasHeading,
 	historyPathFor,
-	isEmptyOrHeadingOnly,
 	legacyConfigPathsFor,
 	legacyNotePathsFor,
 	legacySessionsDirsFor,
@@ -50,83 +49,68 @@ import {
 import type {
 	AgentToolResult,
 	AgentToolUpdateCallback,
-	CustomEditor,
 	ExtensionAPI,
 	ExtensionCommandContext,
 	ExtensionContext,
-	KeybindingsManager,
-	Theme,
+	KeyId,
 } from "@oh-my-pi/pi-coding-agent";
-import type { KeyId, TUI } from "@oh-my-pi/pi-tui";
-import type { ZodType } from "zod";
+import { writeTerminalSequence } from "@oh-my-pi/pi-tui/driver/session";
+import { wrap } from "@oh-my-pi/pi-tui/text/width";
 import pkg from "../package.json" with { type: "json" };
-import {
-	type Bead,
-	type BeadsRuntime,
-	claimBead,
-	closeBeadIfOpen,
-	fetchReadyBeads,
-	resolveBeadsRuntime,
-} from "./beads";
-import { type BeadsQueueHooks, createQueue } from "./queue-controller";
+import { type EditorResult, NotesEditor } from "./notes-editor";
+import { createQueue } from "./queue-controller";
 
 const WIDGET_KEY = "planqueue";
-/**
- * OMP truncates a `string[]` widget at 10 lines per key (`MAX_WIDGET_LINES`, appending
- * "... (widget truncated)"). A taller panel is therefore published as consecutive keyed
- * widgets — `belowEditor` renders them back-to-back with no spacer, so the seam is invisible.
- */
-const WIDGET_CHUNK = 10;
-/** Total panel budget across all chunks; `renderWidgetLines` clamps to this minus 1, leaving room for the version footer line. */
+/** Panel budget; `renderWidgetLines` clamps to this minus 1, leaving room for the version footer line. */
 const WIDGET_MAX_LINES = 20;
 
-/** Widget key for the nth chunk; chunk 0 keeps the bare key so a single-chunk panel is unchanged. */
-function widgetKey(index: number): string {
-	return index === 0 ? WIDGET_KEY : `${WIDGET_KEY}:${index}`;
-}
-
-/** Outcome of the notes editor overlay: the buffer and how it was closed. */
-interface EditorResult {
-	text: string;
-	submitted: boolean;
-}
-
-/** Copy text to the system clipboard via the OSC 52 escape (works locally and over SSH). */
-function copyNoteToClipboard(text: string): void {
-	if (text.length === 0 || !process.stdout.isTTY) return;
-	const seq = `\x1b]52;c;${Buffer.from(text).toString("base64")}\x07`;
-	try {
-		process.stdout.write(seq);
-	} catch {
-		// OSC 52 is best-effort; never let a clipboard write break the session.
-	}
+/**
+ * Publish the panel as a rows widget: omp cuts a plain `string[]` widget at 10 lines, a
+ * rows object is drawn whole. Keeps the `string[]` look: one cell in, wrapped, no blank rows.
+ */
+function setPanel(ctx: ExtensionContext, lines: readonly string[]): void {
+	const rows = lines.filter((line) => line.trim() !== "");
+	ctx.ui.setWidget(
+		WIDGET_KEY,
+		() => ({
+			render: (width: number): string[] =>
+				rows.flatMap((line) =>
+					wrap(line, Math.max(1, width - 2)).map((row) => ` ${row}`),
+				),
+		}),
+		{ placement: "aboveEditor" },
+	);
 }
 
 /**
- * Build the prompt-style notes editor for `ctx.ui.custom`: Enter saves,
- * Shift+Enter inserts a newline, and Esc closes returning the current buffer
- * (so `openEditor` can offer to save instead of silently dropping the work).
- *
- * `sdk` is the injected `pi.pi` namespace — the running bundle's exports. We
- * MUST construct `CustomEditor` / read `getEditorTheme()` from it, not from a
- * static import: the static import resolves to a second, uninitialised copy of
- * the package (its theme singleton is undefined), which crashes on open.
+ * Copy text to the system clipboard via the OSC 52 escape (works locally and over SSH).
+ * It must go through omp's terminal driver: while the TUI runs, `process.stdout.write`
+ * is redirected to the log and never reaches the terminal.
  */
-function makeNotesEditor(
-	sdk: ExtensionAPI["pi"],
-	tui: TUI,
-	original: string,
-	done: (result: EditorResult) => void,
-): CustomEditor {
-	const editor = new sdk.CustomEditor(sdk.getEditorTheme());
-	editor.setText(original);
-	editor.focused = true;
-	editor.onChange = (): void => tui.requestComponentRender(editor);
-	editor.onSubmit = (text: string): void => done({ text, submitted: true });
-	editor.onEscape = (): void =>
-		done({ text: editor.getText(), submitted: false });
-	editor.onCopyPrompt = (): void => copyNoteToClipboard(editor.getText());
-	return editor;
+function copyNoteToClipboard(text: string): void {
+	if (text.length === 0 || !process.stdout.isTTY) return;
+	writeTerminalSequence(
+		`\x1b]52;c;${Buffer.from(text).toString("base64")}\x07`,
+	);
+}
+
+/** Rows the panel, status rows and transcript tail keep while the notes editor is open. */
+const EDITOR_CHROME_ROWS = 12;
+
+/** Show `text` in the notes editor, in the prompt's place, until it is saved or closed. */
+function showNotesEditor(
+	ctx: ExtensionContext,
+	text: string,
+): Promise<EditorResult> {
+	return ctx.ui.custom<EditorResult>((ui, _theme, keybindings, done) =>
+		NotesEditor({
+			text,
+			maxLines: Math.max(3, ui.size().rows - EDITOR_CHROME_ROWS),
+			keybindings,
+			onCopy: copyNoteToClipboard,
+			onClose: done,
+		}),
+	);
 }
 
 /**
@@ -142,7 +126,6 @@ function makeNotesEditor(
  */
 async function browseNotes(
 	ctx: ExtensionContext,
-	sdk: ExtensionAPI["pi"],
 	sessionsDir: string,
 	currentNotePath: string | undefined,
 	legacySessionsDirs?: readonly string[],
@@ -181,15 +164,7 @@ async function browseNotes(
 	);
 	const note = picked === undefined ? undefined : byLabel.get(picked);
 	if (note === undefined) return;
-	const text = await loadNote(note.path);
-	await ctx.ui.custom<EditorResult>(
-		(
-			tui: TUI,
-			_theme: Theme,
-			_keybindings: KeybindingsManager,
-			done: (r: EditorResult) => void,
-		): CustomEditor => makeNotesEditor(sdk, tui, text, done),
-	);
+	await showNotesEditor(ctx, await loadNote(note.path));
 }
 
 /** Run a git command in `cwd`, returning trimmed stdout or null on any failure. */
@@ -221,10 +196,10 @@ async function safeFlush(
 }
 
 /** Build the themed widget styler mirroring OMP's HUD widgets (bold title, `└` tree hook, 2-space indent). */
-function widgetStyle(theme: Theme): WidgetStyle {
+function widgetStyle(theme: ExtensionContext["ui"]["theme"]): WidgetStyle {
 	return {
 		title: theme.bold(theme.fg("accent", "PlanQueue \u00b7 Notes")),
-		hook: theme.tree.hook,
+		hook: theme.symbols.sharp.bottomLeft,
 		indent: "  ",
 		hint: (t: string): string => theme.fg("dim", t),
 		body: (t: string): string => theme.fg("text", t),
@@ -293,7 +268,7 @@ function registerNoteAddTool(
 	},
 ): void {
 	const z = pi.zod;
-	pi.registerTool<ZodType<{ text: string }>>({
+	pi.registerTool({
 		name: "note_add",
 		label: "Add to note",
 		description:
@@ -337,11 +312,7 @@ function makeNotePrompt(goal: string): string {
 	);
 }
 
-/**
- * Meta-prompt asking the agent to populate a note that has no actionable tasks yet (empty or
- * heading-only) from the session so far. Shared by the empty-note bootstrap (fires once per
- * session) and `/queue-rebuild` when the note is already empty.
- */
+/** Meta-prompt for `/queue-rebuild` on an empty note: populate it from the session so far. */
 const BOOTSTRAP_NOTE_PROMPT =
 	"The session note has no actionable tasks yet. Based on the conversation so far, please call the make_note tool to:\n" +
 	"1. Ensure a short `heading` summarizing what we are working on (rendered as `# Heading` at the top; skipped automatically if the note already has one).\n" +
@@ -374,7 +345,7 @@ function registerMakeNoteTool(
 	},
 ): void {
 	const z = pi.zod;
-	pi.registerTool<ZodType<{ heading?: string; steps: QueueStep[] }>>({
+	pi.registerTool({
 		name: "make_note",
 		label: "Make note plan",
 		description:
@@ -478,13 +449,7 @@ function registerNoteCommands(pi: ExtensionAPI, deps: NoteCommandDeps): void {
 		handler: (_args: string, ctx: ExtensionCommandContext): Promise<void> => {
 			const dir = deps.sessionsDir();
 			return ctx.hasUI && dir !== undefined
-				? browseNotes(
-						ctx,
-						pi.pi,
-						dir,
-						deps.notePath(),
-						deps.legacySessionsDirs(),
-					)
+				? browseNotes(ctx, dir, deps.notePath(), deps.legacySessionsDirs())
 				: Promise.resolve();
 		},
 	});
@@ -559,100 +524,46 @@ export default async function planQueueExtension(
 	let editorOpen = false;
 	/** Ctrl+H toggle: when true the widget collapses to just the title line. */
 	let hidden = false;
-	/** Guards the empty-note bootstrap so it fires at most once per session. */
-	let bootstrapped = false;
 	/** Shows the copy-shortcut hint at most once per session, on the first editor open. */
 	let editorHintShown = false;
 	const shortcuts = await loadShortcuts(pi);
-	// Optional Beads-backed queue source (`bd ready`): available for this process when `.beads/`
-	// exists and `bd` is on PATH. `beadsActive` can degrade to false (falling back to note mode)
-	// for the session if a later `bd` invocation fails — see initSession.
-	const beadsRuntime: BeadsRuntime | null = resolveBeadsRuntime(process.cwd());
-	let beadsCache: Bead[] = [];
-	let beadsActive = beadsRuntime !== null;
 
 	pi.setLabel("PlanQueue \u00b7 Notes");
 
-	/** Number of chunk keys the last publish used, so shrinking the panel clears the leftovers. */
-	let widgetChunks = 0;
-
-	/** Publish `lines` as consecutive ≤10-line widgets and clear every key this render did not fill. */
-	function setWidgetLines(
-		ctx: ExtensionContext,
-		lines: readonly string[],
-	): void {
-		let index = 0;
-		for (; index * WIDGET_CHUNK < lines.length; index++) {
-			ctx.ui.setWidget(
-				widgetKey(index),
-				lines.slice(index * WIDGET_CHUNK, (index + 1) * WIDGET_CHUNK),
-				{ placement: "belowEditor" },
-			);
-		}
-		for (let stale = index; stale < widgetChunks; stale++)
-			ctx.ui.setWidget(widgetKey(stale), undefined);
-		widgetChunks = index;
-	}
-
-	/** Synthesize widget content from ready/in-flight beads instead of the note (beads mode only). */
-	function beadsWidgetContent(): string {
-		const inflight = queue.inflightBead();
-		const lines: string[] = [];
-		if (inflight !== null) lines.push(`- [>] ${inflight.id} ${inflight.title}`);
-		for (const bead of beadsCache) lines.push(`- [ ] ${bead.id} ${bead.title}`);
-		return lines.length > 0
-			? lines.join("\n")
-			: "> No ready beads — bd ready is empty";
-	}
-
 	function refreshWidget(ctx: ExtensionContext): void {
 		if (!ctx.hasUI) return;
-		// While the notes editor is open the editor buffer already shows the note; suppress the
-		// decorated below-editor widget so it is not a confusing, hard-to-copy duplicate ("sidebar").
+		const style = widgetStyle(ctx.ui.theme);
+		// While the notes editor is open its buffer already shows the note; a decorated copy
+		// above it would be a confusing, hard-to-copy duplicate. The panel is the editor's header.
 		if (editorOpen) {
-			setWidgetLines(ctx, []);
+			setPanel(ctx, [
+				style.title,
+				`${style.indent}${style.hint("(Enter save · Shift+Enter new line · Esc close)")}`,
+			]);
 			return;
 		}
 		// Hidden (Ctrl+H toggle): collapse to just the bare "PlanQueue" brand line.
 		if (hidden) {
 			const t = ctx.ui.theme;
-			setWidgetLines(ctx, ["", t.bold(t.fg("accent", "PlanQueue"))]);
+			setPanel(ctx, [t.bold(t.fg("accent", "PlanQueue"))]);
 			return;
 		}
-		const style = widgetStyle(ctx.ui.theme);
 		const shortcut = `${queueHint(shortcuts, queue.isAuto(), queue.isBlocked())} · Ctrl+H hide`;
-		const lines = renderWidgetLines(
-			beadsActive ? beadsWidgetContent() : content,
-			{
-				style,
-				shortcut,
-				emptyHint: "(empty - press Ctrl+N or /queue-note to write)",
-				// one line reserved for the version footer pushed below
-				maxLines: WIDGET_MAX_LINES - 1,
-			},
-		);
+		const lines = renderWidgetLines(content, {
+			style,
+			shortcut,
+			emptyHint: "(empty - press Ctrl+N or /queue-note to write)",
+			// one line reserved for the version footer pushed below
+			maxLines: WIDGET_MAX_LINES - 1,
+		});
 		lines.push(`${style.indent}${style.hint(`v${pkg.version}`)}`);
-		setWidgetLines(ctx, lines);
+		setPanel(ctx, lines);
 	}
 
 	async function initSession(ctx: ExtensionContext): Promise<void> {
 		saver?.dispose();
 		queue.reset();
-		bootstrapped = false;
 		editorHintShown = false;
-		if (beadsRuntime !== null) {
-			try {
-				beadsCache = await fetchReadyBeads(beadsRuntime);
-				beadsActive = true;
-			} catch (err) {
-				beadsActive = false;
-				beadsCache = [];
-				ctx.ui.notify(
-					`bd ready failed (${err instanceof Error ? err.message : String(err)}) — PlanQueue is using note mode for this session`,
-					"error",
-				);
-			}
-		}
 		const [repoToplevel, branch] = await Promise.all([
 			runGit(pi, ctx.cwd, ["rev-parse", "--show-toplevel"]),
 			runGit(pi, ctx.cwd, ["rev-parse", "--abbrev-ref", "HEAD"]),
@@ -708,9 +619,7 @@ export default async function planQueueExtension(
 		// write — and `showHookCustom` restores the prompt on close. While open,
 		// auto-run pauses striking (see `editorOpen`) so a save can't clobber strikes.
 		editorOpen = true;
-		// Suppress the below-editor widget so its decorated duplicate ("sidebar") doesn't clutter
-		// editing / copying; the editor buffer is the clean copy source. Surface the whole-buffer
-		// copy shortcut once per session so it's discoverable.
+		// Surface the whole-buffer copy shortcut once per session so it's discoverable.
 		refreshWidget(ctx);
 		if (!editorHintShown) {
 			editorHintShown = true;
@@ -720,14 +629,7 @@ export default async function planQueueExtension(
 			);
 		}
 		try {
-			const result = await ctx.ui.custom<EditorResult>(
-				(
-					tui: TUI,
-					_theme: Theme,
-					_keybindings: KeybindingsManager,
-					done: (r: EditorResult) => void,
-				): CustomEditor => makeNotesEditor(pi.pi, tui, original, done),
-			);
+			const result = await showNotesEditor(ctx, original);
 			await applyEditorResult(ctx, original, result, persist, historyPath);
 		} finally {
 			editorOpen = false;
@@ -759,28 +661,6 @@ export default async function planQueueExtension(
 		await openEditor(ctx);
 	}
 
-	const beadsHooks: BeadsQueueHooks | undefined =
-		beadsRuntime !== null
-			? {
-					next: (): Bead | undefined => beadsCache[0],
-					claim: async (bead: Bead): Promise<void> => {
-						await claimBead(beadsRuntime, bead.id);
-						beadsCache = beadsCache.filter((b) => b.id !== bead.id);
-					},
-					settle: async (id: string): Promise<void> => {
-						await closeBeadIfOpen(
-							beadsRuntime,
-							id,
-							"Settled by PlanQueue queue (turn ended without bd close)",
-						);
-						beadsCache = await fetchReadyBeads(beadsRuntime);
-					},
-					refreshCache: async (): Promise<void> => {
-						beadsCache = await fetchReadyBeads(beadsRuntime);
-					},
-				}
-			: undefined;
-
 	const queue = createQueue({
 		pi,
 		content: () => content,
@@ -789,23 +669,20 @@ export default async function planQueueExtension(
 		label: () => (loc ? `${loc.repo}/${loc.branch}` : "PlanQueue queue"),
 		editorOpen: () => editorOpen,
 		shortcuts,
-		get beads(): BeadsQueueHooks | undefined {
-			return beadsActive ? beadsHooks : undefined;
-		},
 		onDrained: async (ctx: ExtensionContext): Promise<void> => {
 			// All tasks done (`- [x]`): ASK whether to rebuild from the session (Yes runs the
 			// agent; No leaves the note and re-checks on a later drain). Anything else spent
 			// (e.g. only a heading, nothing completed): just point at the commands — no agent run.
 			if (hasDoneTask(content)) {
-				const old = content;
 				const confirmed = await ctx.ui.confirm(
 					"All tasks done — rebuild note?",
 					"Rebuild the note plan from this session, or keep it and re-check later?",
 				);
 				if (!confirmed) return;
+				const old = content;
 				await persist(ctx, "");
 				queue.reset();
-				pi.sendUserMessage(rebuildNotePrompt(old));
+				pi.sendUserMessage(rebuildNotePrompt(old), { deliverAs: "followUp" });
 				return;
 			}
 			ctx.ui.notify(
@@ -815,50 +692,14 @@ export default async function planQueueExtension(
 		},
 	});
 
-	// Manual beads re-sync for the idle gap: the cache already refreshes on session init and
-	// every settle, but while the agent sits idle external `bd` changes only show on demand here.
-	pi.registerCommand("queue-refresh", {
-		description:
-			"Re-sync the Beads ready list (`bd ready`) into the PlanQueue widget",
-		handler: async (
-			_args: string,
-			ctx: ExtensionCommandContext,
-		): Promise<void> => {
-			if (!beadsActive || beadsHooks === undefined) {
-				ctx.ui.notify(
-					"Beads mode off — no .beads/ in cwd or bd not on PATH (restart omp after bd init)",
-					"info",
-				);
-				return;
-			}
-			try {
-				await beadsHooks.refreshCache();
-				refreshWidget(ctx);
-				ctx.ui.notify(
-					`Beads list refreshed — ${beadsCache.length} ready`,
-					"info",
-				);
-			} catch (err) {
-				ctx.ui.notify(
-					`Failed to refresh bd ready: ${err instanceof Error ? err.message : String(err)}`,
-					"error",
-				);
-			}
-		},
-	});
-
-	// Clipboard copy without opening the editor: copies the CURRENT queue view — the note in
-	// note mode, the ready/in-flight beads list in beads mode (same text the widget renders).
 	pi.registerCommand("queue-copy", {
-		description:
-			"Copy the current queue (note, or beads list in beads mode) to the clipboard",
+		description: "Copy the current note to the clipboard",
 		handler: (_args: string, ctx: ExtensionCommandContext): Promise<void> => {
-			const text = beadsActive ? beadsWidgetContent() : content;
-			if (text.length === 0) {
+			if (content.length === 0) {
 				ctx.ui.notify("Queue is empty — nothing to copy", "info");
 				return Promise.resolve();
 			}
-			copyNoteToClipboard(text);
+			copyNoteToClipboard(content);
 			ctx.ui.notify("Queue copied to clipboard", "info");
 			return Promise.resolve();
 		},
@@ -877,19 +718,11 @@ export default async function planQueueExtension(
 
 	// On every genuine user message, ensure the note carries a `# heading` summarizing the
 	// session (added once, from the first message that has no heading yet). Queue-dispatched
-	// and bootstrap/rebuild messages are source "extension" and skipped.
+	// and rebuild messages are source "extension" and skipped.
 	pi.on("input", async (event, ctx) => {
 		if (event.source !== "interactive" || notePath === undefined) return;
 		const next = ensureHeadingFromMessage(content, event.text);
 		if (next !== content) await persist(ctx, next);
-	});
-
-	// Bootstrap: when the first turn settles and the note has no actionable tasks yet (empty or
-	// only a heading), ask the agent to populate it with a heading and suggested follow-up tasks.
-	pi.on("session_stop", (_event, _ctx) => {
-		if (beadsActive || bootstrapped || !isEmptyOrHeadingOnly(content)) return;
-		bootstrapped = true;
-		pi.sendUserMessage(BOOTSTRAP_NOTE_PROMPT, { deliverAs: "followUp" });
 	});
 
 	pi.registerShortcut(shortcuts.editNotes as KeyId, {
