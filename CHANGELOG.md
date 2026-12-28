@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- The Beads queue source and `/queue-refresh`, which were on `main` but never in a numbered release. The queue always runs from the note.
 - The empty-note bootstrap: PlanQueue no longer sends a prompt after the first turn asking the agent to fill an empty note. Run `/queue-rebuild` when you want that.
 
 ### Fixed
