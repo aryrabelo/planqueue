@@ -40,11 +40,16 @@ const steps = (names: string[], mark = " "): string =>
 test("a wrapping note stays inside the terminal's share at any size", () => {
 	const note = `# ${long}\n${steps(["um", "dois", "tres", "quatro"])}`;
 	for (const width of [36, 40, 72, 160]) {
-		for (const terminalRows of [12, 24, 30, 42, 60, 200]) {
+		for (const [terminalRows, budget] of [
+			[12, 6],
+			[24, 8],
+			[30, 10],
+			[42, 14],
+			[60, 19],
+			[200, 19],
+		] as const) {
 			const rows = panel(note, width, terminalRows);
-			expect(rows.length).toBeLessThanOrEqual(
-				Math.max(6, Math.min(19, Math.floor(terminalRows / 3))),
-			);
+			expect(rows.length).toBe(budget);
 			expect(rows.some((r) => r.includes("☐ um"))).toBe(true);
 			expect(rows.some((r) => r.includes("(Ctrl+N"))).toBe(true);
 			expect(rows.at(-1)).toContain("… more in the note");

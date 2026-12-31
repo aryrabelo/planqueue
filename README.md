@@ -68,7 +68,7 @@ omp plugin uninstall @aryrabelo/planqueue        # remove
 
 ## Usage
 
-Press `Ctrl+N` or type `/queue-note` to open the editor in the prompt's place: `Enter` saves, `Shift+Enter` adds a line, and `Esc` closes, asking first when there are unsaved changes. The panel above the prompt shows the latest note — up to a third of the terminal's height (19 rows at most), starting at the active task and marked `… more in the note` when it does not fit, and only its title while the agent has a question open; each body line renders with a glyph for its queue state (`☐` pending, `▸` in-flight, `✓` done) and a dimmed hint listing your keys — `(Ctrl+N · Ctrl+↓ queue · Ctrl+Shift+↓ auto)` by default. `Ctrl+H` collapses it to a single `PlanQueue` line (in terminals without the Kitty keyboard protocol, `Ctrl+H` arrives as Backspace and only deletes a character).
+Press `Ctrl+N` or type `/queue-note` to open the editor in the prompt's place: `Enter` saves, `Shift+Enter` adds a line, and `Esc` closes, asking first when there are unsaved changes. The panel above the prompt shows the latest note — up to a third of the terminal's height (never under 6 rows or over 19), starting at the active task and marked `… more in the note` when it does not fit, and only its title while the agent has a question open; each body line renders with a glyph for its queue state (`☐` pending, `▸` in-flight, `✓` done) and a dimmed hint listing your keys — `(Ctrl+N · Ctrl+↓ queue · Ctrl+Shift+↓ auto)` by default. `Ctrl+H` collapses it to a single `PlanQueue` line (in terminals without the Kitty keyboard protocol, `Ctrl+H` arrives as Backspace and only deletes a character).
 
 ### Prompt queue
 
