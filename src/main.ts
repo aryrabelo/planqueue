@@ -38,7 +38,6 @@ import {
 	type QueueStep,
 	queueHint,
 	type ResolvedLocation,
-	renderWidgetLines,
 	resolveCloseAction,
 	resolveLocation,
 	type ShortcutConfig,
@@ -55,28 +54,27 @@ import type {
 	KeyId,
 } from "@oh-my-pi/pi-coding-agent";
 import { writeTerminalSequence } from "@oh-my-pi/pi-tui/driver/session";
-import { wrap } from "@oh-my-pi/pi-tui/text/width";
 import pkg from "../package.json" with { type: "json" };
 import { type EditorResult, NotesEditor } from "./notes-editor";
+import { panelRowBudget, renderPanel, wrapLine } from "./panel";
 import { createQueue } from "./queue-controller";
 
 const WIDGET_KEY = "planqueue";
-/** Panel budget; `renderWidgetLines` clamps to this minus 1, leaving room for the version footer line. */
-const WIDGET_MAX_LINES = 20;
 
 /**
  * Publish the panel as a rows widget: omp cuts a plain `string[]` widget at 10 lines, a
- * rows object is drawn whole. Keeps the `string[]` look: one cell in, wrapped, no blank rows.
+ * rows object is drawn whole. Keeps the `string[]` look: one cell in on both sides.
+ * `render` gets the cells per row and the terminal's height, and runs again when either changes.
  */
-function setPanel(ctx: ExtensionContext, lines: readonly string[]): void {
-	const rows = lines.filter((line) => line.trim() !== "");
+function setPanel(
+	ctx: ExtensionContext,
+	render: (width: number, terminalRows: number) => string[],
+): void {
 	ctx.ui.setWidget(
 		WIDGET_KEY,
-		() => ({
+		(ui) => ({
 			render: (width: number): string[] =>
-				rows.flatMap((line) =>
-					wrap(line, Math.max(1, width - 2)).map((row) => ` ${row}`),
-				),
+				render(Math.max(1, width - 2), ui.size().rows).map((row) => ` ${row}`),
 		}),
 		{ placement: "aboveEditor" },
 	);
@@ -524,6 +522,8 @@ export default async function planQueueExtension(
 	let editorOpen = false;
 	/** Ctrl+H toggle: when true the widget collapses to just the title line. */
 	let hidden = false;
+	/** Running `ask` calls: while one waits for its answer the panel leaves the screen to the question. */
+	const openAsks = new Set<string>();
 	/** Shows the copy-shortcut hint at most once per session, on the first editor open. */
 	let editorHintShown = false;
 	const shortcuts = await loadShortcuts(pi);
@@ -536,33 +536,38 @@ export default async function planQueueExtension(
 		// While the notes editor is open its buffer already shows the note; a decorated copy
 		// above it would be a confusing, hard-to-copy duplicate. The panel is the editor's header.
 		if (editorOpen) {
-			setPanel(ctx, [
-				style.title,
-				`${style.indent}${style.hint("(Enter save · Shift+Enter new line · Esc close)")}`,
-			]);
+			const keys = `${style.indent}${style.hint("(Enter save · Shift+Enter new line · Esc close)")}`;
+			setPanel(ctx, (width) => [style.title, ...wrapLine(keys, width)]);
 			return;
 		}
 		// Hidden (Ctrl+H toggle): collapse to just the bare "PlanQueue" brand line.
 		if (hidden) {
 			const t = ctx.ui.theme;
-			setPanel(ctx, [t.bold(t.fg("accent", "PlanQueue"))]);
+			setPanel(ctx, () => [t.bold(t.fg("accent", "PlanQueue"))]);
+			return;
+		}
+		if (openAsks.size > 0) {
+			setPanel(ctx, () => [style.title]);
 			return;
 		}
 		const shortcut = `${queueHint(shortcuts, queue.isAuto(), queue.isBlocked())} · Ctrl+H hide`;
-		const lines = renderWidgetLines(content, {
-			style,
-			shortcut,
-			emptyHint: "(empty - press Ctrl+N or /queue-note to write)",
-			// one line reserved for the version footer pushed below
-			maxLines: WIDGET_MAX_LINES - 1,
-		});
-		lines.push(`${style.indent}${style.hint(`v${pkg.version}`)}`);
-		setPanel(ctx, lines);
+		const note = content;
+		setPanel(ctx, (width, terminalRows) =>
+			renderPanel(note, {
+				style,
+				shortcut,
+				emptyHint: "(empty - press Ctrl+N or /queue-note to write)",
+				version: `v${pkg.version}`,
+				width,
+				maxRows: panelRowBudget(terminalRows),
+			}),
+		);
 	}
 
 	async function initSession(ctx: ExtensionContext): Promise<void> {
 		saver?.dispose();
 		queue.reset();
+		openAsks.clear();
 		editorHintShown = false;
 		const [repoToplevel, branch] = await Promise.all([
 			runGit(pi, ctx.cwd, ["rev-parse", "--show-toplevel"]),
@@ -714,6 +719,16 @@ export default async function planQueueExtension(
 
 	pi.on("session_shutdown", async () => {
 		await safeFlush(pi, saver);
+	});
+
+	pi.on("tool_execution_start", (event, ctx) => {
+		if (event.toolName !== "ask") return;
+		openAsks.add(event.toolCallId);
+		refreshWidget(ctx);
+	});
+
+	pi.on("tool_execution_end", (event, ctx) => {
+		if (openAsks.delete(event.toolCallId)) refreshWidget(ctx);
 	});
 
 	// On every genuine user message, ensure the note carries a `# heading` summarizing the
