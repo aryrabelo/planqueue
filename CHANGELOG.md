@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The notes panel no longer pushes the agent's question off the screen: it shrinks to its title while an `ask` question is open, and otherwise takes at most a third of the terminal's height (19 rows at most, never under 6), counted after long lines wrap. A cut note starts at the current task and says `… more in the note`.
+- Wrapped lines in the panel keep their indent instead of restarting at the left edge.
 - Interrupting a turn with `Esc` halts auto-run again; on OMP 19 the queue would have resumed after your next message.
 - Copying the note reaches the clipboard on OMP 19, which keeps extensions' direct terminal writes off the screen.
 - The "All tasks done — rebuild note?" question waits for your answer instead of being dismissed with an error after 30 seconds, and no longer appears while the last task is still running.
